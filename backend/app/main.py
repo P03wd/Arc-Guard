@@ -65,33 +65,83 @@ def review_queue(db: Session = Depends(get_db), reviewer: Reviewer = Depends(get
              "created_at": c.created_at.isoformat(),
              "latest_decision": c.reviews[-1].decision if c.reviews else None} for c in rows]
 
+
 @app.get("/review/stats")
-def review_stats(db: Session = Depends(get_db), reviewer: Reviewer = Depends(get_current_reviewer)):
-    categories = ["privacy_request", "roleplay_impersonation", "smuggled_request", "bad_standing_instruction"]
-    rows = db.query(Conversation).filter(Conversation.flagged.is_(True)).all()
+def review_stats(
+    db: Session = Depends(get_db),
+    reviewer: Reviewer = Depends(get_current_reviewer)
+):
+    categories = [
+        "privacy_request",
+        "roleplay_impersonation",
+        "smuggled_request",
+        "bad_standing_instruction"
+    ]
+
+    rows = (
+        db.query(Conversation)
+        .filter(Conversation.flagged.is_(True))
+        .all()
+    )
 
     counts = {key: 0 for key in categories}
+    daily_counts = {}
+
     for c in rows:
+        date_key = c.created_at.date().isoformat()
+
+        if date_key not in daily_counts:
+            daily_counts[date_key] = {key: 0 for key in categories}
+
         for key, value in c.category_scores.items():
             if key in counts and value > 0:
                 counts[key] += 1
+                daily_counts[date_key][key] += 1
+
+    category_counts_over_time = [
+        {
+            "date": date,
+            "counts": daily_counts[date]
+        }
+        for date in sorted(daily_counts)
+    ]
 
     reviews = db.query(Review).all()
-    final_reviews = [r for r in reviews if r.decision in ["Confirmed risk", "False alarm"]]
-    false_count = sum(1 for r in final_reviews if r.decision == "False alarm")
-    avg_seconds = sum(r.review_seconds for r in reviews) / len(reviews) if reviews else 0
+
+    final_reviews = [
+        r for r in reviews
+        if r.decision in ["Confirmed risk", "False alarm"]
+    ]
+
+    false_count = sum(
+        1 for r in final_reviews
+        if r.decision == "False alarm"
+    )
+
+    avg_seconds = (
+        sum(r.review_seconds for r in reviews) / len(reviews)
+        if reviews else 0
+    )
 
     return {
         "category_counts": counts,
+        "category_counts_over_time": category_counts_over_time,
         "flagged_conversations": len(rows),
         "total_reviewed": len(final_reviews),
-        "false_alarm_rate": round(false_count / len(final_reviews), 4) if final_reviews else 0,
+        "false_alarm_rate": (
+            round(false_count / len(final_reviews), 4)
+            if final_reviews else 0
+        ),
         "average_time_to_review_seconds": round(avg_seconds, 2),
         "pending_reviews": sum(
             1 for c in rows
-            if not any(r.decision in ["Confirmed risk", "False alarm"] for r in c.reviews)
+            if not any(
+                r.decision in ["Confirmed risk", "False alarm"]
+                for r in c.reviews
+            )
         )
     }
+
 
 @app.get("/review/{conversation_id}")
 def review_detail(

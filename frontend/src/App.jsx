@@ -308,24 +308,115 @@ function Detail() {
     </>
   );
 };
+
 function Dashboard() {
- const [stats,setStats]=useState(null),[error,setError]=useState('')
-useEffect(() => {
-  api.get('/review/stats')
-    .then(r => setStats(r.data))
-    .catch(e => {
-      const detail = e.response?.data?.detail;
-      setError(
-        Array.isArray(detail)
-          ? detail.map(item => item.msg).join(', ')
-          : typeof detail === 'string'
-            ? detail
-            : 'Could not load stats'
-      );
-    });
-}, []);
- return <><div className="heading"><div><p className="eyebrow">OVERVIEW</p><h1>Review dashboard</h1><p className="muted">Live metrics calculated from recorded conversations and reviews.</p></div></div>{error&&<div className="alert error">{error}</div>}{stats&&<><div className="stats-grid"><Stat label="Flagged conversations" value={stats.flagged_conversations}/><Stat label="Pending review" value={stats.pending_reviews}/><Stat label="Total reviewed" value={stats.total_reviewed}/><Stat label="False-alarm rate" value={`${(stats.false_alarm_rate*100).toFixed(1)}%`}/><Stat label="Avg. time to review" value={duration(stats.average_time_to_review_seconds)}/></div><div className="panel"><h2>Flagged conversations by category</h2><div className="bar-list">{Object.entries(stats.category_counts).map(([key,val])=><div className="bar-row" key={key}><div><span>{pretty(key)}</span><b>{val}</b></div><div className="bar-track"><i style={{width:`${Math.min(100,val/Math.max(1,...Object.values(stats.category_counts))*100)}%`}}/></div></div>)}</div></div></>}</>
+  const [stats, setStats] = useState(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    api.get('/review/stats')
+      .then(r => setStats(r.data))
+      .catch(e => {
+        const detail = e.response?.data?.detail;
+        setError(
+          Array.isArray(detail)
+            ? detail.map(item => item.msg).join(', ')
+            : typeof detail === 'string'
+              ? detail
+              : 'Could not load stats'
+        );
+      });
+  }, []);
+
+  return (
+    <>
+      <div className="heading">
+        <div>
+          <p className="eyebrow">OVERVIEW</p>
+          <h1>Review dashboard</h1>
+          <p className="muted">
+            Live metrics calculated from recorded conversations and reviews.
+          </p>
+        </div>
+      </div>
+
+      {error && <div className="alert error">{error}</div>}
+
+      {stats && (
+        <>
+          <div className="stats-grid">
+            <Stat label="Flagged conversations" value={stats.flagged_conversations}/>
+            <Stat label="Pending review" value={stats.pending_reviews}/>
+            <Stat label="Total reviewed" value={stats.total_reviewed}/>
+            <Stat label="False-alarm rate" value={`${(stats.false_alarm_rate * 100).toFixed(1)}%`}/>
+            <Stat label="Avg. time to review" value={duration(stats.average_time_to_review_seconds)}/>
+          </div>
+
+          <div className="panel">
+            <h2>Flagged conversations by category</h2>
+            <div className="bar-list">
+              {Object.entries(stats.category_counts).map(([key, val]) => (
+                <div className="bar-row" key={key}>
+                  <div>
+                    <span>{pretty(key)}</span>
+                    <b>{val}</b>
+                  </div>
+                  <div className="bar-track">
+                    <i style={{
+                      width: `${Math.min(
+                        100,
+                        val / Math.max(1, ...Object.values(stats.category_counts)) * 100
+                      )}%`
+                    }}/>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="panel">
+            <h2>Risk category counts over time</h2>
+
+            {stats.category_counts_over_time?.length ? (
+              <div className="bar-list">
+                {stats.category_counts_over_time.map(day => (
+                  <div className="bar-row" key={day.date}>
+                    <div>
+                      <b>{day.date}</b>
+                    </div>
+
+                    {Object.entries(day.counts).map(([key, val]) => (
+                      <div key={key} style={{marginTop: '8px'}}>
+                        <div>
+                          <span>{pretty(key)}</span>
+                          <b>{val}</b>
+                        </div>
+                        <div className="bar-track">
+                          <i style={{
+                            width: `${Math.min(
+                              100,
+                              val / Math.max(
+                                1,
+                                ...Object.values(day.counts)
+                              ) * 100
+                            )}%`
+                          }}/>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="muted">No time-based category data available yet.</p>
+            )}
+          </div>
+        </>
+      )}
+    </>
+  );
 }
+
 function Stat({label,value}) { return <div className="stat-card"><span>{label}</span><strong>{value}</strong></div> }
 function pretty(s) { return s.replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase()) }
 function duration(s) { if(!s)return '0 sec';if(s<60)return `${Math.round(s)} sec`;if(s<3600)return `${Math.round(s/60)} min`;return `${(s/3600).toFixed(1)} hr` }
