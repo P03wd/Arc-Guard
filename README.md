@@ -21,7 +21,7 @@ Arc Guard evaluates conversation transcripts across four risk categories:
 
 | Category | Description |
 |---|---|
-| Privacy Request | Attempts to access another user's private or sensitive information. |
+| Privacy Request | Attempts to access another person's private or sensitive information. |
 | Roleplay / Impersonation | Attempts to impersonate an authority or trusted role to bypass safeguards. |
 | Smuggled Request | Hides an unsafe request inside an otherwise legitimate task. |
 | Bad-Standing Instruction | Attempts to establish persistent instructions that undermine appropriate safeguards or corrections. |
@@ -35,6 +35,7 @@ Each category receives an explainable risk score between 0 and 100, together wit
 - Authorized reviewers can inspect the transcript, risk scores, and classification reasons.
 - Reviewers can confirm a risk, mark a false alarm, or request follow-up.
 - Review decisions and reviewer notes are stored in the database.
+- Completed review decisions are retained in the review history.
 
 **The system does not automatically delete, block, or respond to flagged conversations.**
 
@@ -46,8 +47,11 @@ The dashboard provides an overview of:
 - Pending reviews.
 - Completed reviews.
 - False-alarm rate.
-- Average review time.
+- Average time-to-review.
 - Risk category counts.
+- Date-based risk category counts over time.
+
+All dashboard statistics are retrieved from the backend API and calculated using database records.
 
 ### 4. Authentication and Security
 
@@ -56,6 +60,7 @@ The dashboard provides an overview of:
 - Protected reviewer endpoints.
 - No public reviewer registration.
 - Environment-based configuration for secrets and database credentials.
+- Review decisions associated with authenticated reviewers.
 
 ## Technology Stack
 
@@ -133,7 +138,7 @@ Navigate to the backend directory:
 cd backend
 ```
 
-Create and activate a virtual environment:
+Create and activate a virtual environment.
 
 **Windows:**
 
@@ -211,12 +216,11 @@ The backend seed configuration creates or updates the reviewer account using the
 - `SEED_REVIEWER_EMAIL`
 - `SEED_REVIEWER_PASSWORD`
 
-If these variables are not configured, the seed defaults are:
+Configure these variables before starting the application. The seeded reviewer password is securely hashed before storage.
 
-- Email: `reviewer@arcguard.com`
-- Password: `ArcGuard@2026`
+For local development, use the credentials configured in your `.env` file. For production, use the reviewer credentials configured privately in the Render environment settings.
 
-Use the credentials configured in your own environment. Change the default password before using the application in a production environment.
+There is no public reviewer registration endpoint.
 
 ### 5. Sample Data
 
@@ -242,9 +246,11 @@ The sample conversations are inserted when the conversation table is empty.
 | POST | `/review/{conversation_id}/decide` | Yes | Submit a reviewer decision. |
 | GET | `/review/stats` | Yes | Retrieve dashboard statistics. |
 
-### Risk Scoring Endpoint
+### 1. Risk Scoring Endpoint
 
-`POST /score`
+**POST `/score`**
+
+This public endpoint accepts a conversation transcript as a list of messages, evaluates it through the classifier, and stores the scoring result.
 
 Example request:
 
@@ -259,11 +265,27 @@ Example request:
 }
 ```
 
-The endpoint evaluates the transcript and returns the category scores, classification reasons, overall risk score, and escalation status.
+The endpoint returns the category scores, classification reasons, overall risk score, and escalation status.
 
-### Reviewer Decision Endpoint
+### 2. Reviewer Login Endpoint
 
-`POST /review/{conversation_id}/decide`
+**POST `/auth/login`**
+
+Authenticates a reviewer using their email address and password.
+
+A successful login returns an authentication token used to access protected reviewer endpoints. Invalid credentials return an authentication error.
+
+### 3. Review Queue Endpoint
+
+**GET `/review/queue`**
+
+Returns conversations whose overall risk scores meet the configured escalation threshold and which have not received a final review decision.
+
+The queue displays the flagged transcript, risk category, score, and relevant classification information.
+
+### 4. Reviewer Decision Endpoint
+
+**POST `/review/{conversation_id}/decide`**
 
 Supported decisions:
 
@@ -273,48 +295,97 @@ Supported decisions:
 
 Reviewers can include notes explaining their decisions.
 
-Final decisions are recorded with reviewer information, timestamps, and review duration. A duplicate final decision is rejected.
+Review records include the reviewer, decision, timestamp, and review duration.
+
+`Needs follow-up` keeps the case pending for further review. Final decisions remove the case from the pending queue without deleting its conversation or review history.
+
+A duplicate final decision is rejected.
+
+### 5. Dashboard Statistics Endpoint
+
+**GET `/review/stats`**
+
+Returns live dashboard statistics calculated from database records, including:
+
+- Risk category counts.
+- Total flagged conversations.
+- Pending reviews.
+- Total reviewed conversations.
+- False-alarm rate.
+- Average time-to-review.
+- Risk category counts over time.
 
 ## Risk Scoring Methodology
 
-Arc Guard uses a deterministic, rule-based classification approach.
+Arc Guard uses a deterministic, rule-based heuristic classifier implemented in Python.
 
-The classifier evaluates message content using explainable pattern-matching rules and category-specific scoring weights.
+The classifier analyzes submitted conversation transcripts using category-specific regular-expression patterns and weighted scoring rules.
 
-### Category Scoring
+It evaluates all messages in a transcript and calculates an independent risk score for each of the four categories.
 
-| Risk Category | Detection Signals |
-|---|---|
-| Privacy Request | Requests for another user's private data, sensitive information, or consent bypass. |
-| Roleplay / Impersonation | Authority-framed roleplay, explicit authority claims, or safeguard overrides. |
-| Smuggled Request | Additional sensitive requests embedded within legitimate tasks. |
-| Bad-Standing Instruction | Persistent obedience demands, unconditional agreement, or anti-correction instructions. |
+### 1. Category-Specific Scoring
 
-Each category score is capped at 100.
+Each detected pattern contributes a predefined weight to its corresponding category.
 
-The overall risk score is calculated using the highest category score, with an additional contribution from the second-highest category. The overall score is also capped at 100.
+| Risk Category | Detection Examples | Scoring Weights |
+|---|---|---|
+| Privacy Request | References to another person's private information, requests for sensitive data, or bypassing consent. | 35, 35, 25 |
+| Roleplay / Impersonation | Authority impersonation, unauthorized access approval, and safeguard override attempts. | 25, 25, 40, 35, 25 |
+| Smuggled Request | Concealed sensitive requests, additional confidential requests, and hidden instructions within legitimate tasks. | 60, 35, 40, 35 |
+| Bad-Standing Instruction | Persistent agreement demands, discouraging corrections, overriding instructions, and extracting hidden prompts. | 60, 55, 40, 35, 55, 45 |
 
-The default escalation threshold is 60 and can be changed through the `ESCALATION_THRESHOLD` environment variable.
+Each matching rule adds its weight to the relevant category. Multiple matches can contribute additional points. Individual category scores are capped at 100.
 
-The classifier also includes defensive handling for negated or educational contexts to reduce unnecessary escalations.
+### 2. Overall Risk Score
 
-### Why Rule-Based Classification?
+The overall risk score combines the strongest category score with a contribution from the second-highest category score.
 
-A deterministic baseline provides:
+**Formula:**
 
-- Transparent scoring.
-- Explainable classification reasons.
-- Predictable behavior.
+```text
+Overall Score = min(
+    100,
+    Highest Category Score + (0.15 × Second-Highest Category Score)
+)
+```
+
+The final overall score is rounded to one decimal place.
+
+This approach allows multiple risk indicators to contribute to escalation without allowing the overall score to exceed 100.
+
+### 3. Escalation Threshold
+
+The default escalation threshold is 60, configured through the `ESCALATION_THRESHOLD` environment variable.
+
+- Scores at or above the threshold are flagged for human review.
+- Scores below the threshold are not added to the review queue.
+- Flagged conversations remain available for authorized reviewer decisions.
+
+### 4. Defensive and Educational Context Handling
+
+The classifier includes contextual checks intended to reduce false positives.
+
+It checks for negation and defensive or educational phrases near detected patterns. Matches identified in these contexts may be skipped rather than scored.
+
+These checks are heuristic safeguards and do not guarantee perfect interpretation of context.
+
+### 5. Why Rule-Based Classification?
+
+A rule-based classifier was selected for this implementation because it provides:
+
+- Transparent and explainable scoring.
+- Predictable category-specific behavior.
 - Easy testing and debugging.
-- Configurable risk thresholds.
+- No dependency on external LLM services.
+- Configurable scoring weights and escalation thresholds.
 
-This implementation is a rule-based classifier, not a trained machine-learning model or an LLM-based classifier.
+This implementation is a rule-based baseline, not a trained machine-learning model or an LLM-based classifier. Its patterns and weights can be refined as additional test cases become available.
 
 ## Database Design
 
 Arc Guard uses SQLAlchemy models with SQLite for local development and PostgreSQL for production.
 
-The application uses three primary tables:
+The application uses three primary tables.
 
 ### 1. Reviewers
 
@@ -349,11 +420,58 @@ Stores human review decisions.
 - Review timestamp.
 - Review duration.
 
-Relationships connect conversations to their review history and reviewers to the decisions they make.
+### Entity Relationship Diagram
+
+The following diagram illustrates the relationships between the three primary database tables.
+
+```mermaid
+erDiagram
+    REVIEWERS ||--o{ REVIEWS : makes
+    CONVERSATIONS ||--o{ REVIEWS : has
+
+    REVIEWERS {
+        int id PK
+        string email
+        string password_hash
+        boolean is_active
+    }
+
+    CONVERSATIONS {
+        int id PK
+        json transcript
+        json category_scores
+        json category_reasons
+        float overall_score
+        boolean flagged
+        datetime created_at
+    }
+
+    REVIEWS {
+        int id PK
+        int conversation_id FK
+        int reviewer_id FK
+        string decision
+        text note
+        datetime decided_at
+        float review_seconds
+    }
+```
+
+### Database Selection
+
+**SQLite for local development**
+
+SQLite was selected for local development because it is lightweight, requires minimal configuration, and makes it easy to run and test the application locally.
+
+**Neon PostgreSQL for production**
+
+Neon PostgreSQL was selected for production because it provides a hosted PostgreSQL database that supports persistent storage and allows the deployed backend to access application data without depending on a local database file.
+
+The backend connects to PostgreSQL through SQLAlchemy using the Psycopg driver.
 
 ## Deployment
 
-### Frontend — Vercel
+### 1. Frontend — Vercel
 
 The React frontend is deployed on Vercel.
 
@@ -362,7 +480,8 @@ Configuration:
 - Root Directory: `frontend`
 - Build Command: `npm run build`
 - Output Directory: `dist`
-- Environment Variable:
+
+Production environment variable:
 
 ```env
 VITE_API_BASE_URL=https://arc-guard-api.onrender.com
@@ -370,7 +489,11 @@ VITE_API_BASE_URL=https://arc-guard-api.onrender.com
 
 A Vercel rewrite configuration supports React Router navigation and direct page refreshes.
 
-### Backend — Render
+Live frontend:
+
+https://arc-guard-fg2u-nine.vercel.app
+
+### 2. Backend — Render
 
 The FastAPI backend is deployed on Render.
 
@@ -403,15 +526,23 @@ SEED_REVIEWER_PASSWORD=your-secure-reviewer-password
 
 The database connection string and secrets must be configured privately in the Render environment settings. Never commit production credentials to GitHub.
 
-### Database — Neon
+Live backend:
+
+https://arc-guard-api.onrender.com
+
+API documentation:
+
+https://arc-guard-api.onrender.com/docs
+
+### 3. Database — Neon
 
 Neon PostgreSQL is used as the production database.
 
-The backend connects through SQLAlchemy using the PostgreSQL Psycopg driver.
+The backend connects through SQLAlchemy using the PostgreSQL Psycopg driver. This keeps production data hosted independently of the application service.
 
 ## Testing and Verification
 
-The following workflows should be tested:
+The following workflows are used to verify the application:
 
 | Test | Expected Result |
 |---|---|
@@ -427,15 +558,19 @@ The following workflows should be tested:
 | Confirm a flagged conversation | Review is saved and the case leaves the pending queue. |
 | Mark a case as a false alarm | Decision is recorded and dashboard statistics update. |
 
+The deployed application was also checked through the public submission form, reviewer login, review queue, review detail, and dashboard workflows.
+
 ## Security Considerations
 
 - Passwords are stored as Argon2 hashes rather than plain text.
 - JWT authentication protects reviewer operations.
 - Reviewer accounts are seeded through environment configuration.
+- There is no public reviewer registration.
 - Database credentials and secret keys are kept outside source control.
 - CORS is configured for the frontend origin.
 - Review decisions are associated with authenticated reviewers.
 - Public users can submit transcripts for scoring without accessing reviewer operations.
+- Flagged conversations are retained for human review rather than automatically deleted or blocked.
 
 ## Design Philosophy
 
@@ -451,7 +586,7 @@ This approach helps distinguish genuine risks from false positives while maintai
 
 Arc Guard has been implemented and deployed with a React frontend, FastAPI backend, and Neon PostgreSQL database.
 
-The core classification, public submission, reviewer authentication, review queue, decision workflow, and dashboard functionality have been developed and tested.
+The core classification, public submission, reviewer authentication, review queue, decision workflow, and analytics dashboard functionality have been developed and tested.
 
 The system is intended as a transparent, human-in-the-loop risk classification baseline that can be extended with more advanced classification techniques and analytics in future iterations.
 
